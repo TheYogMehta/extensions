@@ -1116,7 +1116,13 @@ async function fetchEpisode(id, page = 1) {
     }
     const { last_page, data, total } = respData;
 
-    const firstEpNum = await getFirstEpisodeNumber(targetUuid, last_page);
+    let firstEpNum = 1;
+    if (last_page === page && data.length > 0) {
+      firstEpNum = data[data.length - 1].episode;
+      firstEpCache[targetUuid] = firstEpNum;
+    } else {
+      firstEpNum = await getFirstEpisodeNumber(targetUuid, last_page);
+    }
     const offset = firstEpNum - 1;
 
     data.forEach((item) => {
@@ -1574,7 +1580,7 @@ async function onInfoFetched({ id, info, api }) {
 
 module.exports = {
   name: "pahe",
-  version: "7.0.4",
+  version: "7.0.5",
   baseUrl,
   headerRules: [
     {

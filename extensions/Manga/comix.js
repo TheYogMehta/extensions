@@ -18,7 +18,26 @@ const baseUrl = "https://comix.to";
 
 let apicoreCache = null;
 let apicoreCacheTime = 0;
-const CACHE_TTL = 3 * 60 * 60 * 1000; // 3 hours
+const CACHE_TTL = 10 * 60 * 1000;
+
+function decryptComixData(core, payload) {
+  if (!payload || !core?.fk) return payload;
+  const decrypt = core.fk.Xi || core.fk.ij;
+  if (typeof decrypt === "function") {
+    try {
+      return decrypt(payload);
+    } catch (_) {}
+  }
+  for (const [k, fn] of Object.entries(core.fk)) {
+    if (k !== "WV" && typeof fn === "function") {
+      try {
+        const res = fn(payload);
+        if (res && typeof res === "object") return res;
+      } catch (_) {}
+    }
+  }
+  return payload;
+}
 
 async function getComixCore() {
   const now = Date.now();
@@ -34,7 +53,7 @@ async function getComixCore() {
     },
   });
 
-  const mainMatch = browseRes.data.match(/src="([^"]*main-towkub-[^"]*\.js)"/);
+  const mainMatch = browseRes.data.match(/src="([^"]*main-[^"]*\.js)"/);
   if (!mainMatch) {
     throw new Error("Could not find main bundle script on comix.to");
   }
@@ -47,7 +66,9 @@ async function getComixCore() {
     },
   });
 
-  const apicoreMatch = mainRes.data.match(/from"([^"]*apicore-towkub-[^"]*\.js)"/);
+  const apicoreMatch = mainRes.data.match(
+    /(?:from\s*|import\s*|["\x27])(\.?[^"\x27]*apicore-[^"\x27]*\.js)["\x27]/i,
+  );
   if (!apicoreMatch) {
     throw new Error("Could not find apicore bundle script on comix.to");
   }
@@ -61,18 +82,32 @@ async function getComixCore() {
   });
 
   let js = apicoreRes.data;
-  const helperCode = `
+  const importMatch = js.match(
+    /import\{n as (\w+),r as (\w+),t as (\w+)\}from"[^"]+";/,
+  );
+  if (importMatch) {
+    const [full, nName, rName, tName] = importMatch;
+    const helperCode = `
 var Gq=Object.create,Hq=Object.defineProperty,Iq=Object.getOwnPropertyDescriptor,Jq=Object.getOwnPropertyNames,Kq=Object.getPrototypeOf,Lq=Object.prototype.hasOwnProperty;
-var UB=(a,b)=>()=>(b||(a((b={"exports":{}}).exports,b),a=null),b.exports);
-var UZ=(a,b)=>{let c={};for(var d in a)Hq(c,d,{"get":a[d],"enumerable":!0});return b||Hq(c,Symbol.toStringTag,{"value":"Module"}),c};
-var UO=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeof b||"function"==typeof b)for(var h,e=Jq(b),f=0,g=e.length;f<g;f++)h=e[f],Lq.call(a,h)||h===c||Hq(a,h,{"get":(a=>b[a]).bind(null,h),"enumerable":!(d=Iq(b,h))||d.enumerable});return a})(!b&&a&&a.__esModule?c:Hq(c,"default",{"value":a,"enumerable":!0}),a));
+var ${tName}=(a,b)=>()=>(b||(a((b={"exports":{}}).exports,b),a=null),b.exports);
+var ${nName}=(a,b)=>{let c={};for(var d in a)Hq(c,d,{"get":a[d],"enumerable":!0});return b||Hq(c,Symbol.toStringTag,{"value":"Module"}),c};
+var ${rName}=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeof b||"function"==typeof b)for(var h,e=Jq(b),f=0,g=e.length;f<g;f++)h=e[f],Lq.call(a,h)||h===c||Hq(a,h,{"get":(a=>b[a]).bind(null,h),"enumerable":!(d=Iq(b,h))||d.enumerable});return a})(!b&&a&&a.__esModule?c:Hq(c,"default",{"value":a,"enumerable":!0}),a));
 `;
-  js = js.replace(/import\{n as UZ,r as UO,t as UB\}from"[^"]+";/, helperCode);
+    js = js.replace(full, helperCode);
+  }
   js = js.replace(/export\{[^}]+\};?$/, "\nreturn { ql, fk };");
 
-  const mockStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  const mockStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  };
   const mockWindow = {
-    location: { host: "comix.to", hostname: "comix.to", href: "https://comix.to/browse" },
+    location: {
+      host: "comix.to",
+      hostname: "comix.to",
+      href: "https://comix.to/browse",
+    },
     addEventListener: () => {},
     removeEventListener: () => {},
     localStorage: mockStorage,
@@ -104,7 +139,7 @@ var UO=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeof b||"
     "clearInterval",
     "setTimeout",
     "clearTimeout",
-    js
+    js,
   );
 
   const resCore = runner(
@@ -119,7 +154,7 @@ var UO=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeof b||"
     () => {},
     () => {},
     () => {},
-    () => {}
+    () => {},
   );
 
   apicoreCache = {
@@ -130,12 +165,25 @@ var UO=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeof b||"
   return apicoreCache;
 }
 
-async function requestComixApi(apiPath, params = {}, referer = `${baseUrl}/browse`) {
+async function requestComixApi(
+  apiPath,
+  params = {},
+  referer = `${baseUrl}/browse`,
+) {
   const client = global.axios || axios;
   let core = await getComixCore();
 
+  const cleanParams = {};
+  for (const k of Object.keys(params)) {
+    if (typeof params[k] === "string") {
+      cleanParams[k] = params[k].trim();
+    } else {
+      cleanParams[k] = params[k];
+    }
+  }
+
   const makeReq = async () => {
-    const token = core.ql(apiPath, params);
+    const token = core.ql(apiPath, cleanParams);
     const qs = new URLSearchParams();
 
     function appendParam(prefix, value) {
@@ -153,9 +201,9 @@ async function requestComixApi(apiPath, params = {}, referer = `${baseUrl}/brows
       }
     }
 
-    for (const k of Object.keys(params)) {
+    for (const k of Object.keys(cleanParams)) {
       if (k === "_") continue;
-      appendParam(k, params[k]);
+      appendParam(k, cleanParams[k]);
     }
     if (token) {
       qs.append("_", token);
@@ -177,15 +225,18 @@ async function requestComixApi(apiPath, params = {}, referer = `${baseUrl}/brows
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     };
 
-    const res = await client.get(url, { headers });
+    const res = await client.get(url, { headers, skipBypass: true });
     let resData = res.data;
     if (
-      res.headers["x-enc"] === "2" ||
-      (resData && typeof resData === "object" && resData.e && typeof resData.e === "string")
+      res.headers?.["x-enc"] === "2" ||
+      (resData &&
+        typeof resData === "object" &&
+        resData.e &&
+        typeof resData.e === "string")
     ) {
-      try {
-        resData = core.fk.ij(resData.e);
-      } catch (decErr) {}
+      const encrypted = resData.e || resData;
+      const decrypted = decryptComixData(core, encrypted);
+      if (decrypted) resData = decrypted;
     }
     return resData;
   };
@@ -193,10 +244,29 @@ async function requestComixApi(apiPath, params = {}, referer = `${baseUrl}/brows
   try {
     return await makeReq();
   } catch (err) {
-    if (err.response?.status === 403 && err.response?.data?.code === "missing_token") {
+    if (err.response?.status === 403) {
+      const errData = err.response.data;
+      if (
+        errData?.error === "captcha_required" &&
+        typeof global.cloudflarebypass === "function"
+      ) {
+        const challengePath = errData.challenge || "/@waf/challenge";
+        const challengeUrl = new URL(challengePath, baseUrl).href;
+        console.log(
+          `[Comix] Captcha required, opening challenge: ${challengeUrl}`,
+        );
+        try {
+          await global.cloudflarebypass(challengeUrl, true, baseUrl);
+          return await makeReq();
+        } catch (_) {}
+      }
       apicoreCache = null;
-      core = await getComixCore();
-      return await makeReq();
+      try {
+        core = await getComixCore();
+        return await makeReq();
+      } catch (retryErr) {
+        throw retryErr;
+      }
     }
     throw err;
   }
@@ -211,7 +281,7 @@ async function latestManga(page = 1) {
         page: page,
         limit: 28,
       },
-      `${baseUrl}/browse`
+      `${baseUrl}/browse`,
     );
 
     const items = data?.result?.items || data?.items || [];
@@ -290,7 +360,9 @@ async function latestManga(page = 1) {
 
 async function searchManga(query, page = 1) {
   try {
-    if (!query) return latestManga(page);
+    const cleanQuery =
+      typeof query === "string" ? query.trim().replace(/\s+/g, " ") : "";
+    if (!cleanQuery) return latestManga(page);
 
     const data = await requestComixApi(
       "/manga",
@@ -299,9 +371,9 @@ async function searchManga(query, page = 1) {
         page: page,
         limit: 28,
         content_rating: ["safe", "suggestive"],
-        keyword: query,
+        keyword: cleanQuery,
       },
-      `${baseUrl}/browse?q=${encodeURIComponent(query)}&sort=relevance:desc`
+      `${baseUrl}/browse?q=${encodeURIComponent(cleanQuery)}&sort=relevance:desc`,
     );
 
     const items = data?.result?.items || data?.items || [];
@@ -345,7 +417,7 @@ async function fetchMangaInfo(mangaId) {
             "User-Agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
           },
-        }
+        },
       );
       const m = data?.data;
       const titleObj = m?.attributes?.title || {};
@@ -382,7 +454,7 @@ async function fetchMangaInfo(mangaId) {
       const data = await requestComixApi(
         `/manga/${hid}`,
         {},
-        `${baseUrl}/title/${mangaId}`
+        `${baseUrl}/title/${mangaId}`,
       );
       const detail = data?.result || data;
       if (detail && detail.title) {
@@ -391,7 +463,7 @@ async function fetchMangaInfo(mangaId) {
           image = `${baseUrl}${image}`;
         }
         const genres = (detail.genres || []).map(
-          (g) => g.name || g.label || g.title || g
+          (g) => g.name || g.label || g.title || g,
         );
         const authors = (detail.authors || [])
           .map((a) => a.name || a.label || a)
@@ -412,7 +484,9 @@ async function fetchMangaInfo(mangaId) {
       }
     } catch (_) {}
 
-    const { data } = await (global.axios || axios).get(`${baseUrl}/title/${mangaId}`);
+    const { data } = await (global.axios || axios).get(
+      `${baseUrl}/title/${mangaId}`,
+    );
     const $ = cheerio.load(data);
     const raw = $("#initial-data").html();
     if (!raw) throw new Error("Manga not found");
@@ -464,7 +538,7 @@ async function fetchChapters(mangaId, page = 1) {
             "User-Agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
           },
-        }
+        },
       );
       const chapters = (data?.data || []).map((ch) => ({
         id: `mdch-${ch.id}`,
@@ -485,7 +559,7 @@ async function fetchChapters(mangaId, page = 1) {
       const data = await requestComixApi(
         `/manga/${hid}/chapters`,
         { limit: 100, page: targetPage },
-        `${baseUrl}/title/${mangaId}`
+        `${baseUrl}/title/${mangaId}`,
       );
       const result = data?.result || data;
       const items = result?.items || [];
@@ -509,7 +583,9 @@ async function fetchChapters(mangaId, page = 1) {
     // Fallback to MangaDex if comix chapters endpoint is unavailable/captcha-blocked
     let mdId = null;
     try {
-      const { data } = await (global.axios || axios).get(`${baseUrl}/title/${mangaId}`);
+      const { data } = await (global.axios || axios).get(
+        `${baseUrl}/title/${mangaId}`,
+      );
       const $ = cheerio.load(data);
       const raw = $("#initial-data").html();
       if (raw) {
@@ -535,7 +611,7 @@ async function fetchChapters(mangaId, page = 1) {
             "User-Agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
           },
-        }
+        },
       );
       const chapters = (data?.data || []).map((ch) => ({
         id: `mdch-${ch.id}`,
@@ -566,7 +642,7 @@ async function fetchChapterPages(chapterId) {
             "User-Agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
           },
-        }
+        },
       );
       const serverBase = data.baseUrl;
       const hash = data.chapter?.hash;
@@ -581,7 +657,7 @@ async function fetchChapterPages(chapterId) {
     const data = await requestComixApi(
       `/chapters/${chapterId}`,
       {},
-      `${baseUrl}`
+      `${baseUrl}`,
     );
     const result = data?.result || data;
     const items = result?.pages?.items || [];
@@ -596,7 +672,7 @@ async function fetchChapterPages(chapterId) {
 
 module.exports = {
   name: "comix",
-  version: "3.1.0",
+  version: "3.2.0",
   MinAppVersion: "11.1.0",
   baseUrl,
   headerRules: [
@@ -605,7 +681,7 @@ module.exports = {
       strip: ["Referer", "referer", "Origin", "origin"],
     },
   ],
-  bypassDomains: ["comix"],
+  bypassDomains: [],
   latestManga,
   searchManga,
   fetchMangaInfo,
