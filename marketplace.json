@@ -29,7 +29,7 @@
     },
     {
       "name": "comix",
-      "version": "3.2.0",
+      "version": "4.0.0",
       "MinAppVersion": "11.1.0",
       "disabled": false
     },

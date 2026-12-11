@@ -14,7 +14,7 @@
 const axios = require("axios");
 const cheerio = require("cheerio");
 
-const baseUrl = "https://comix.to";
+const baseUrl = "https://comix.li";
 
 let apicoreCache = null;
 let apicoreCacheTime = 0;
@@ -104,9 +104,9 @@ var ${rName}=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeo
   };
   const mockWindow = {
     location: {
-      host: "comix.to",
-      hostname: "comix.to",
-      href: "https://comix.to/browse",
+      host: "comix.li",
+      hostname: "comix.li",
+      href: "https://comix.li/browse",
     },
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -165,11 +165,136 @@ var ${rName}=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeo
   return apicoreCache;
 }
 
+let comixWin = null;
+let comixWinIdleTimer = null;
+let comixWinReadyPromise = null;
+
+function scheduleComixWinCleanup() {
+  if (comixWinIdleTimer) clearTimeout(comixWinIdleTimer);
+  comixWinIdleTimer = setTimeout(() => {
+    if (comixWin && !comixWin.isDestroyed()) {
+      comixWin.destroy();
+    }
+    comixWin = null;
+    comixWinReadyPromise = null;
+  }, 60000);
+}
+
+async function getComixBrowserWindow() {
+  let BrowserWindow = null;
+  try {
+    BrowserWindow = require("electron").BrowserWindow;
+  } catch (_) {}
+  if (!BrowserWindow) return null;
+
+  if (comixWin && !comixWin.isDestroyed() && comixWinReadyPromise) {
+    scheduleComixWinCleanup();
+    return comixWinReadyPromise;
+  }
+
+  comixWinReadyPromise = (async () => {
+    comixWin = new BrowserWindow({
+      show: false,
+      width: 800,
+      height: 600,
+      webPreferences: {
+        offscreen: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    await comixWin.loadURL(`${baseUrl}/browse`, {
+      userAgent:
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    });
+    await comixWin.webContents.executeJavaScript(`
+      (async () => {
+        if (window.__comixApiReady) return true;
+        const link = document.querySelector('link[rel="modulepreload"][href*="secure-"]');
+        if (!link) throw new Error("secure module not found");
+        const mod = await import(link.href);
+        let reqHook = null, resHook = null;
+        const mockAx = {
+          interceptors: {
+            request: { use: (f) => { reqHook = f; } },
+            response: { use: (f) => { resHook = f; } },
+          },
+        };
+        mod.r(mockAx, () => {});
+        window.__comixReq = async (apiPath, queryStr) => {
+          let cfg = {
+            method: "get",
+            baseURL: location.origin + "/api/v1",
+            url: apiPath + (queryStr ? "?" + queryStr : ""),
+            params: {},
+            headers: {},
+          };
+          if (reqHook) cfg = await reqHook(cfg);
+          const u = new URL(cfg.url, cfg.baseURL);
+          for (const [k, v] of Object.entries(cfg.params || {})) {
+            if (v !== undefined && v !== null) u.searchParams.set(k, v);
+          }
+          const resp = await fetch(u.toString(), {
+            headers: {
+              accept: "application/json",
+              "x-requested-with": "XMLHttpRequest",
+              ...(cfg.headers || {}),
+            },
+          });
+          const data = await resp.json();
+          const fakeRes = { data, headers: { "x-enc": resp.headers.get("x-enc") || "" }, status: resp.status, config: cfg };
+          const out = resHook ? await resHook(fakeRes) : fakeRes;
+          return out.data;
+        };
+        window.__comixApiReady = true;
+        return true;
+      })();
+    `);
+    scheduleComixWinCleanup();
+    return comixWin;
+  })();
+
+  try {
+    return await comixWinReadyPromise;
+  } catch (err) {
+    comixWinReadyPromise = null;
+    if (comixWin && !comixWin.isDestroyed()) comixWin.destroy();
+    comixWin = null;
+    throw err;
+  }
+}
+
 async function requestComixApi(
   apiPath,
   params = {},
   referer = `${baseUrl}/browse`,
 ) {
+  const qs = new URLSearchParams();
+  function appendParam(prefix, value) {
+    if (value === null || value === undefined) return;
+    if (Array.isArray(value)) {
+      for (const item of value) qs.append(`${prefix}[]`, item);
+    } else if (typeof value === "object") {
+      for (const k of Object.keys(value))
+        appendParam(`${prefix}[${k}]`, value[k]);
+    } else {
+      qs.append(prefix, typeof value === "string" ? value.trim() : value);
+    }
+  }
+  for (const k of Object.keys(params)) {
+    if (k === "_") continue;
+    appendParam(k, params[k]);
+  }
+  const queryStr = qs.toString();
+
+  const win = await getComixBrowserWindow().catch(() => null);
+  if (win && !win.isDestroyed()) {
+    scheduleComixWinCleanup();
+    return await win.webContents.executeJavaScript(
+      `window.__comixReq(${JSON.stringify(apiPath)}, ${JSON.stringify(queryStr)})`,
+    );
+  }
+
   const client = global.axios || axios;
   let core = await getComixCore();
 
@@ -272,12 +397,36 @@ async function requestComixApi(
   }
 }
 
-async function latestManga(page = 1) {
+function buildComixFilterParams(
+  filters = {},
+  defaultOrder = { chapter_updated_at: "desc" },
+) {
+  const params = {};
+  if (
+    filters?.sort &&
+    typeof filters.sort === "string" &&
+    filters.sort.includes(":")
+  ) {
+    const [k, dir] = filters.sort.split(":");
+    params.order = { [k]: dir || "desc" };
+  } else {
+    params.order = defaultOrder;
+  }
+  if (filters?.genre) params.genres = [Number(filters.genre)];
+  if (filters?.status) params.statuses = [filters.status];
+  if (filters?.type) params.types = [filters.type];
+  return params;
+}
+
+async function latestManga(page = 1, filters = {}) {
   try {
+    const filterParams = buildComixFilterParams(filters, {
+      chapter_updated_at: "desc",
+    });
     const data = await requestComixApi(
       "/manga",
       {
-        order: { chapter_updated_at: "desc" },
+        ...filterParams,
         page: page,
         limit: 28,
       },
@@ -358,16 +507,19 @@ async function latestManga(page = 1) {
   }
 }
 
-async function searchManga(query, page = 1) {
+async function searchManga(query, page = 1, filters = {}) {
   try {
     const cleanQuery =
       typeof query === "string" ? query.trim().replace(/\s+/g, " ") : "";
-    if (!cleanQuery) return latestManga(page);
+    if (!cleanQuery) return latestManga(page, filters);
 
+    const filterParams = buildComixFilterParams(filters, {
+      relevance: "desc",
+    });
     const data = await requestComixApi(
       "/manga",
       {
-        order: { relevance: "desc" },
+        ...filterParams,
         page: page,
         limit: 28,
         content_rating: ["safe", "suggestive"],
@@ -466,7 +618,7 @@ async function fetchMangaInfo(mangaId) {
           (g) => g.name || g.label || g.title || g,
         );
         const authors = (detail.authors || [])
-          .map((a) => a.name || a.label || a)
+          .map((a) => a.title || a.name || a.label || a)
           .join(", ");
 
         return {
@@ -507,8 +659,10 @@ async function fetchMangaInfo(mangaId) {
       image = `${baseUrl}${image}`;
     }
 
-    const genres = (detail.genres || []).map((g) => g.name || g.title || g);
-    const authors = (detail.authors || []).map((a) => a.name || a).join(", ");
+    const genres = (detail.genres || []).map((g) => g.title || g.name || g);
+    const authors = (detail.authors || [])
+      .map((a) => a.title || a.name || a.label || a)
+      .join(", ");
 
     return {
       id: mangaId,
@@ -672,7 +826,7 @@ async function fetchChapterPages(chapterId) {
 
 module.exports = {
   name: "comix",
-  version: "3.2.0",
+  version: "4.0.0",
   MinAppVersion: "11.1.0",
   baseUrl,
   headerRules: [
