@@ -165,105 +165,6 @@ var ${rName}=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeo
   return apicoreCache;
 }
 
-let comixWin = null;
-let comixWinIdleTimer = null;
-let comixWinReadyPromise = null;
-
-function scheduleComixWinCleanup() {
-  if (comixWinIdleTimer) clearTimeout(comixWinIdleTimer);
-  comixWinIdleTimer = setTimeout(() => {
-    if (comixWin && !comixWin.isDestroyed()) {
-      comixWin.destroy();
-    }
-    comixWin = null;
-    comixWinReadyPromise = null;
-  }, 60000);
-}
-
-async function getComixBrowserWindow() {
-  let BrowserWindow = null;
-  try {
-    BrowserWindow = require("electron").BrowserWindow;
-  } catch (_) {}
-  if (!BrowserWindow) return null;
-
-  if (comixWin && !comixWin.isDestroyed() && comixWinReadyPromise) {
-    scheduleComixWinCleanup();
-    return comixWinReadyPromise;
-  }
-
-  comixWinReadyPromise = (async () => {
-    comixWin = new BrowserWindow({
-      show: false,
-      width: 800,
-      height: 600,
-      webPreferences: {
-        offscreen: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-    await comixWin.loadURL(`${baseUrl}/browse`, {
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    });
-    await comixWin.webContents.executeJavaScript(`
-      (async () => {
-        if (window.__comixApiReady) return true;
-        const link = document.querySelector('link[rel="modulepreload"][href*="secure-"]');
-        if (!link) throw new Error("secure module not found");
-        const mod = await import(link.href);
-        let reqHook = null, resHook = null;
-        const mockAx = {
-          interceptors: {
-            request: { use: (f) => { reqHook = f; } },
-            response: { use: (f) => { resHook = f; } },
-          },
-        };
-        mod.r(mockAx, () => {});
-        window.__comixReq = async (apiPath, queryStr) => {
-          let cfg = {
-            method: "get",
-            baseURL: location.origin + "/api/v1",
-            url: apiPath + (queryStr ? "?" + queryStr : ""),
-            params: {},
-            headers: {},
-          };
-          if (reqHook) cfg = await reqHook(cfg);
-          const u = new URL(cfg.url, cfg.baseURL);
-          for (const [k, v] of Object.entries(cfg.params || {})) {
-            if (v !== undefined && v !== null) u.searchParams.set(k, v);
-          }
-          const resp = await fetch(u.toString(), {
-            headers: {
-              accept: "application/json",
-              "x-requested-with": "XMLHttpRequest",
-              ...(cfg.headers || {}),
-            },
-          });
-          const data = await resp.json();
-          const fakeRes = { data, headers: { "x-enc": resp.headers.get("x-enc") || "" }, status: resp.status, config: cfg };
-          const out = resHook ? await resHook(fakeRes) : fakeRes;
-          return out.data;
-        };
-        window.__comixApiReady = true;
-        return true;
-      })();
-    `);
-    scheduleComixWinCleanup();
-    return comixWin;
-  })();
-
-  try {
-    return await comixWinReadyPromise;
-  } catch (err) {
-    comixWinReadyPromise = null;
-    if (comixWin && !comixWin.isDestroyed()) comixWin.destroy();
-    comixWin = null;
-    throw err;
-  }
-}
-
 async function requestComixApi(
   apiPath,
   params = {},
@@ -287,12 +188,8 @@ async function requestComixApi(
   }
   const queryStr = qs.toString();
 
-  const win = await getComixBrowserWindow().catch(() => null);
-  if (win && !win.isDestroyed()) {
-    scheduleComixWinCleanup();
-    return await win.webContents.executeJavaScript(
-      `window.__comixReq(${JSON.stringify(apiPath)}, ${JSON.stringify(queryStr)})`,
-    );
+  if (typeof global.comixApiRequest === "function") {
+    return await global.comixApiRequest(apiPath, queryStr);
   }
 
   const client = global.axios || axios;
@@ -826,8 +723,8 @@ async function fetchChapterPages(chapterId) {
 
 module.exports = {
   name: "comix",
-  version: "4.0.0",
-  MinAppVersion: "11.1.0",
+  version: "4.1.0",
+  MinAppVersion: "12.3.0",
   baseUrl,
   headerRules: [
     {
