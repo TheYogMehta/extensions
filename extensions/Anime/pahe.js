@@ -63,21 +63,6 @@ async function setSavedSetting(key, value) {
   }
 }
 
-async function getSavedOnePieceUuid() {
-  const fromSettings = await getSavedSetting("pahe_one_piece_uuid");
-  if (fromSettings) return fromSettings.trim();
-  const db = getExtensionDatabase();
-  if (db) {
-    try {
-      const row = await db
-        .prepare("SELECT uuid FROM pahe WHERE id = '4' OR malid = 21 LIMIT 1")
-        .get();
-      if (row?.uuid) return row.uuid.trim();
-    } catch (_) {}
-  }
-  return null;
-}
-
 function isValidPaheUuid(str) {
   return (
     typeof str === "string" &&
@@ -85,6 +70,77 @@ function isValidPaheUuid(str) {
       str.trim(),
     )
   );
+}
+
+let lastDiscoverRotationSync = 0;
+
+function checkAndSyncRotatedDiscoverEntries(entries = []) {
+  const mdb = global.mappingDb || getExtensionDatabase();
+  if (!mdb || !Array.isArray(entries) || entries.length === 0) return;
+  let rotatedOldUuid = null;
+  let needsSync = false;
+
+  for (const entry of entries) {
+    const uuid = entry?.uuid ? String(entry.uuid).trim().toLowerCase() : "";
+    const title = entry?.title ? String(entry.title).trim() : "";
+    const permId = entry?.permId ? String(entry.permId).trim() : "";
+    if (!isValidPaheUuid(uuid)) continue;
+
+    try {
+      const exists = mdb
+        .prepare("SELECT 1 FROM pahe WHERE LOWER(uuid) = ? LIMIT 1")
+        .get(uuid);
+      if (exists) continue;
+
+      if (permId && !isValidPaheUuid(permId)) {
+        const byId = mdb
+          .prepare("SELECT uuid FROM pahe WHERE LOWER(id) = LOWER(?) LIMIT 1")
+          .get(permId);
+        if (byId) {
+          if (byId.uuid && byId.uuid.toLowerCase() !== uuid) {
+            rotatedOldUuid = byId.uuid;
+            if (typeof global.healProviderEntries === "function") {
+              global
+                .healProviderEntries("pahe", byId.uuid, permId)
+                .catch(() => {});
+            }
+          }
+          needsSync = true;
+          continue;
+        }
+      }
+
+      if (title) {
+        const inAnime = mdb
+          .prepare(
+            "SELECT malid FROM anime WHERE LOWER(title) = LOWER(?) LIMIT 1",
+          )
+          .get(title);
+        if (inAnime?.malid) {
+          const pRow = mdb
+            .prepare("SELECT id, uuid FROM pahe WHERE malid = ? LIMIT 1")
+            .get(inAnime.malid);
+          if (pRow?.uuid && pRow.uuid.toLowerCase() !== uuid) {
+            rotatedOldUuid = pRow.uuid;
+            if (typeof global.healProviderEntries === "function") {
+              global
+                .healProviderEntries("pahe", pRow.uuid, pRow.id || uuid)
+                .catch(() => {});
+            }
+          }
+          needsSync = true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (needsSync && Date.now() - lastDiscoverRotationSync > 60000) {
+    lastDiscoverRotationSync = Date.now();
+    console.log(
+      "[AnimePahe] Detected rotated UUID(s) in Discover feed. Triggering directory sync...",
+    );
+    syncPaheDirectory(rotatedOldUuid, null, true).catch(() => {});
+  }
 }
 
 async function resolvePaheUuid(id) {
@@ -237,26 +293,7 @@ async function syncPaheDirectory(
     // Record last sync check time in Settings
     await setSavedSetting("pahe_directory_sync_time", String(Date.now()));
 
-    // 4. One Piece UUID rotation canary check
-    const opEntry = links.find((l) => /^one piece$/i.test(l.name.trim()));
-    const currentOpUuid = opEntry?.uuid || null;
-    const savedOpUuid = await getSavedOnePieceUuid();
-
-    console.log(
-      `[AnimePahe] Canary One Piece UUID check - Current: ${currentOpUuid || "not found"}, Saved: ${savedOpUuid || "none"}`,
-    );
-
-    // If One Piece UUID hasn't changed and no brokenUuid requested and not forced, skip server sync!
-    if (
-      !forceSync &&
-      savedOpUuid &&
-      currentOpUuid &&
-      savedOpUuid.toLowerCase() === currentOpUuid.toLowerCase() &&
-      !brokenUuid
-    ) {
-      console.log(
-        `[AnimePahe] One Piece canary UUID unchanged (${currentOpUuid}). Skipping sync to server.`,
-      );
+    if (!forceSync && !brokenUuid) {
       return {
         links,
         resolvedNewUuid: null,
@@ -266,7 +303,7 @@ async function syncPaheDirectory(
     }
 
     console.log(
-      `[AnimePahe] UUID rotation detected or initial sync (current OP: ${currentOpUuid}, saved OP: ${savedOpUuid}, force: ${forceSync}). Posting catalog to mapping server...`,
+      `[AnimePahe] Posting catalog to mapping server (brokenUuid: ${brokenUuid || "none"}, force: ${forceSync})...`,
     );
 
     // 5. Post to mapping index server so all entries are mapped to MAL IDs
@@ -292,15 +329,9 @@ async function syncPaheDirectory(
       } catch (_) {}
     }
 
-    if (currentOpUuid) {
+    {
       const db = getExtensionDatabase();
       if (db) {
-        try {
-          await db
-            .prepare("UPDATE pahe SET uuid = ? WHERE id = '4' OR malid = 21")
-            .run(currentOpUuid);
-        } catch (_) {}
-
         try {
           const unmappedRows = await db
             .prepare(
@@ -328,7 +359,6 @@ async function syncPaheDirectory(
           }
         } catch (_) {}
       }
-      await setSavedSetting("pahe_one_piece_uuid", currentOpUuid);
     }
 
     // 7. Trigger mapping updates check so StrawVerse downloads latest pahe mappings
@@ -342,9 +372,88 @@ async function syncPaheDirectory(
       } catch (_) {}
     }
 
+    let localResolvedUuid = null;
+    if (brokenUuid) {
+      try {
+        const candidateTitles = [];
+        let brokenId = null;
+        let brokenMalId = null;
+        const db = getExtensionDatabase();
+        const mdb = global.mappingDb || db;
+        if (mdb) {
+          try {
+            const pRow = await mdb
+              .prepare(
+                "SELECT p.id, p.malid, a.title FROM pahe p LEFT JOIN anime a ON a.malid = p.malid WHERE LOWER(p.uuid) = LOWER(?) LIMIT 1",
+              )
+              .get(brokenUuid);
+            if (pRow) {
+              brokenId = pRow.id ? String(pRow.id) : null;
+              brokenMalId = pRow.malid || null;
+              if (pRow.title) candidateTitles.push(pRow.title);
+            }
+          } catch (_) {}
+          if (brokenMalId) {
+            try {
+              const tRows = await mdb
+                .prepare(
+                  "SELECT title FROM anime_titles WHERE malid = ? AND (media_type = 'Anime' OR media_type IS NULL) LIMIT 30",
+                )
+                .all(brokenMalId);
+              for (const r of tRows || []) {
+                if (r?.title) candidateTitles.push(r.title);
+              }
+            } catch (_) {}
+          }
+        }
+        const normStr = (s) =>
+          String(s || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, "");
+        const exactSet = new Set(
+          candidateTitles
+            .map((t) => String(t).trim().toLowerCase())
+            .filter(Boolean),
+        );
+        const normSet = new Set(
+          candidateTitles.map((t) => normStr(t)).filter((s) => s.length >= 3),
+        );
+
+        const matched =
+          links.find((l) => exactSet.has(l.name.trim().toLowerCase())) ||
+          links.find((l) => normSet.has(normStr(l.name)));
+
+        if (matched?.uuid && matched.uuid !== brokenUuid.toLowerCase()) {
+          localResolvedUuid = matched.uuid;
+          console.log(
+            `[AnimePahe] Healed UUID by title ('${matched.name}'): ${brokenUuid} -> ${localResolvedUuid}`,
+          );
+          if (mdb) {
+            try {
+              await mdb
+                .prepare(
+                  "UPDATE pahe SET uuid = ? WHERE LOWER(uuid) = LOWER(?)",
+                )
+                .run(localResolvedUuid, brokenUuid);
+            } catch (_) {}
+          }
+          if (typeof global.healProviderEntries === "function") {
+            global
+              .healProviderEntries(
+                "pahe",
+                brokenUuid,
+                brokenId || localResolvedUuid,
+              )
+              .catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }
+
     return {
       links,
-      resolvedNewUuid: syncRes?.data?.resolvedNewUuid || null,
+      resolvedNewUuid:
+        localResolvedUuid || syncRes?.data?.resolvedNewUuid || null,
       version: syncRes?.data?.version || null,
     };
   } catch (err) {
@@ -777,6 +886,13 @@ async function fetchRecentEpisodes(filters = {}) {
             };
           }),
         );
+        checkAndSyncRotatedDiscoverEntries(
+          parsed.map((item, idx) => ({
+            uuid: item.id,
+            title: item.title,
+            permId: enrichedParsed[idx]?.id,
+          })),
+        );
         return {
           currentPage: 1,
           hasNextPage: true,
@@ -823,6 +939,13 @@ async function fetchRecentEpisodes(filters = {}) {
         malid,
       };
     }),
+  );
+  checkAndSyncRotatedDiscoverEntries(
+    (data?.data || []).map((item, idx) => ({
+      uuid: item.anime_session,
+      title: item.anime_title,
+      permId: enrichedResults[idx]?.id,
+    })),
   );
 
   const res = {
@@ -966,31 +1089,8 @@ async function AnimeInfo(id) {
 
     if (is404 && targetUuid) {
       console.warn(
-        `[AnimePahe] UUID ${targetUuid} (ID: ${cleanId}) returned 404. Checking canary and directory to auto-heal UUID...`,
+        `[AnimePahe] UUID ${targetUuid} (ID: ${cleanId}) returned 404. Auto-healing via directory...`,
       );
-
-      // Fast check: if this broken UUID belongs to One Piece and we already have a newer canary UUID
-      const savedOpUuid = await getSavedOnePieceUuid();
-      if (
-        savedOpUuid &&
-        String(targetUuid).toLowerCase() !== savedOpUuid.toLowerCase()
-      ) {
-        if (
-          cleanId === "4" ||
-          targetUuid === "858fa643-262f-5c07-d80f-28dece13d592"
-        ) {
-          console.log(
-            `[AnimePahe] Auto-healing broken One Piece UUID ${targetUuid} -> ${savedOpUuid} via saved canary UUID`,
-          );
-          return {
-            needsMappingSync: true,
-            brokenUuid: targetUuid,
-            newUuid: savedOpUuid,
-            dataId: cleanId,
-            version: null,
-          };
-        }
-      }
 
       notifyRenderer("info-loading-status", {
         text: "Auto-healing AnimePahe UUID from directory, please wait...",
@@ -1468,87 +1568,9 @@ async function healId({ oldId, malid, title }) {
   return null;
 }
 
-async function checkCanary(canaryData) {
-  const expectedOnePieceUuid =
-    typeof canaryData === "object"
-      ? canaryData?.onePieceUuid
-      : typeof canaryData === "string"
-        ? canaryData
-        : null;
-  if (!expectedOnePieceUuid) return;
-  console.log(
-    `[AnimePahe] Server requested canary check. Expected One Piece UUID: ${expectedOnePieceUuid}`,
-  );
-
-  let html = "";
-  if (typeof global.scrapperFetch === "function") {
-    try {
-      html = await global.scrapperFetch(`${baseUrl}/anime`);
-    } catch (_) {}
-  }
-  if (!html) {
-    try {
-      const res = await safeGet(`${baseUrl}/anime`, { skipBypass: true }, 2);
-      html = typeof res?.data === "string" ? res.data : "";
-    } catch (err) {
-      console.warn(`[AnimePahe] Canary check fetch failed: ${err.message}`);
-      return;
-    }
-  }
-
-  if (!html) return;
-
-  const opRegex =
-    /<a\s+[^>]*href="\/anime\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"[^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  let currentOpUuid = null;
-  while ((m = opRegex.exec(html)) !== null) {
-    const u = m[1].toLowerCase().trim();
-    const n = (m[2] || "")
-      .replace(/<[^>]+>/g, "")
-      .replace(/[\r\n\t]+/g, " ")
-      .trim();
-    if (n.toLowerCase() === "one piece") {
-      currentOpUuid = u;
-      break;
-    }
-  }
-
-  const client = global.axios || require("axios");
-
-  if (
-    currentOpUuid &&
-    currentOpUuid === expectedOnePieceUuid.toLowerCase().trim()
-  ) {
-    console.log(
-      `[AnimePahe] One Piece canary verified unchanged (${currentOpUuid}). Reporting to server...`,
-    );
-    await setSavedSetting("pahe_one_piece_uuid", currentOpUuid);
-    try {
-      await client.post(
-        "https://strawverse.theyogmehta.online/api/pahe/canary",
-        {
-          onePieceUuid: currentOpUuid,
-          rotated: false,
-        },
-        { timeout: 15000 },
-      );
-    } catch (postErr) {
-      console.warn(
-        `[AnimePahe] Failed to report canary status to server: ${postErr.message}`,
-      );
-    }
-  } else if (currentOpUuid) {
-    console.log(
-      `[AnimePahe] One Piece canary ROTATION detected (${expectedOnePieceUuid} -> ${currentOpUuid}). Synchronizing catalog with mapping server...`,
-    );
-    const syncRes = await syncPaheDirectory(null, html, true);
-    if (syncRes && !syncRes.skipped) {
-      console.log(
-        `[AnimePahe] Catalog successfully uploaded to server (version: ${syncRes.version || "updated"}).`,
-      );
-    }
-  }
+async function checkCanary() {
+  // Rotation detection is handled automatically via Discover feed and 404 title-matching.
+  return;
 }
 
 async function onInfoFetched({ id, info, api }) {
