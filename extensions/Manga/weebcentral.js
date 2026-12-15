@@ -70,17 +70,37 @@ function parseSearchArticles($) {
   return results;
 }
 
-async function fetchSearchPage({ text = "", sort, order, page = 1 }) {
-  const safeSort = SEARCH_SORTS.includes(sort) ? sort : "Latest Updates";
-  const safeOrder = SEARCH_ORDERS.includes(order) ? order : "Descending";
+async function fetchSearchPage({
+  text = "",
+  sort,
+  order,
+  filters = {},
+  page = 1,
+}) {
+  const rawSort = filters?.sort || sort;
+  const rawOrder = filters?.order || order;
+  const safeSort = SEARCH_SORTS.includes(rawSort) ? rawSort : "Latest Updates";
+  const safeOrder = SEARCH_ORDERS.includes(rawOrder) ? rawOrder : "Descending";
   const offset = (page - 1) * 32;
 
+  const params = new URLSearchParams({
+    limit: "32",
+    offset: String(offset),
+    text,
+    sort: safeSort,
+    order: safeOrder,
+    official: filters?.official || "Any",
+    anime: filters?.anime || "Any",
+    adult: filters?.adult || "Any",
+    display_mode: "Full Display",
+  });
+
+  if (filters?.status) params.append("included_status", filters.status);
+  if (filters?.type) params.append("included_type", filters.type);
+  if (filters?.genre) params.append("included_tag", filters.genre);
+
   const { data } = await global.axios.get(
-    `${baseUrl}/search/data?limit=32&offset=${offset}&text=${encodeURIComponent(
-      text,
-    )}&sort=${encodeURIComponent(safeSort)}&order=${encodeURIComponent(
-      safeOrder,
-    )}&official=Any&anime=Any&adult=Any&display_mode=Full+Display`,
+    `${baseUrl}/search/data?${params.toString()}`,
   );
 
   const $ = cheerio.load(data);
@@ -89,12 +109,19 @@ async function fetchSearchPage({ text = "", sort, order, page = 1 }) {
 
 async function latestManga(page = 1, filters = {}) {
   try {
-    // Filtered discovery goes through the search endpoint (empty query)
-    // which supports sort + order; unfiltered keeps latest-updates.
-    if (filters?.sort || filters?.order) {
+    const hasFilters = Boolean(
+      filters?.genre ||
+      filters?.status ||
+      filters?.type ||
+      filters?.sort ||
+      filters?.order ||
+      filters?.official ||
+      filters?.anime ||
+      filters?.adult,
+    );
+    if (hasFilters) {
       const { $, results } = await fetchSearchPage({
-        sort: filters.sort,
-        order: filters.order,
+        filters,
         page,
       });
       return {
@@ -145,12 +172,13 @@ async function latestManga(page = 1, filters = {}) {
   }
 }
 
-async function searchManga(query, page = 1) {
+async function searchManga(query, page = 1, filters = {}) {
   try {
     const { $, results } = await fetchSearchPage({
       text: query,
-      sort: "Best Match",
-      order: "Ascending",
+      sort: filters?.sort || "Best Match",
+      order: filters?.order || "Ascending",
+      filters,
       page,
     });
 
@@ -309,7 +337,7 @@ async function fetchChapterPages(chapterId) {
 
 module.exports = {
   name: "weebcentral",
-  version: "4.1.0",
+  version: "5.0.0",
   baseUrl,
   headerRules: [
     {
@@ -318,6 +346,114 @@ module.exports = {
     },
   ],
   bypassDomains: ["weebcentral"],
+  filters: {
+    genre: {
+      label: "Genre",
+      options: {
+        All: "",
+        Action: "Action",
+        Adult: "Adult",
+        Adventure: "Adventure",
+        Comedy: "Comedy",
+        Doujinshi: "Doujinshi",
+        Drama: "Drama",
+        Ecchi: "Ecchi",
+        Fantasy: "Fantasy",
+        "Gender Bender": "Gender Bender",
+        Harem: "Harem",
+        Hentai: "Hentai",
+        Historical: "Historical",
+        Horror: "Horror",
+        Isekai: "Isekai",
+        Josei: "Josei",
+        Lolicon: "Lolicon",
+        "Martial Arts": "Martial Arts",
+        Mature: "Mature",
+        Mecha: "Mecha",
+        Mystery: "Mystery",
+        Psychological: "Psychological",
+        Romance: "Romance",
+        "School Life": "School Life",
+        "Sci-fi": "Sci-fi",
+        Seinen: "Seinen",
+        Shotacon: "Shotacon",
+        Shoujo: "Shoujo",
+        "Shoujo Ai": "Shoujo Ai",
+        Shounen: "Shounen",
+        "Shounen Ai": "Shounen Ai",
+        "Slice of Life": "Slice of Life",
+        Smut: "Smut",
+        Sports: "Sports",
+        Supernatural: "Supernatural",
+        Tragedy: "Tragedy",
+        Yaoi: "Yaoi",
+        Yuri: "Yuri",
+        Other: "Other",
+      },
+    },
+    status: {
+      label: "Status",
+      options: {
+        All: "",
+        Ongoing: "Ongoing",
+        Complete: "Complete",
+        Hiatus: "Hiatus",
+        Canceled: "Canceled",
+      },
+    },
+    type: {
+      label: "Type",
+      options: {
+        All: "",
+        Manga: "Manga",
+        Manhwa: "Manhwa",
+        Manhua: "Manhua",
+        OEL: "OEL",
+      },
+    },
+    official: {
+      label: "Official Translation",
+      options: {
+        Any: "Any",
+        True: "True",
+        False: "False",
+      },
+    },
+    anime: {
+      label: "Anime Adaptation",
+      options: {
+        Any: "Any",
+        True: "True",
+        False: "False",
+      },
+    },
+    adult: {
+      label: "Adult Content",
+      options: {
+        Any: "Any",
+        True: "True",
+        False: "False",
+      },
+    },
+    order: {
+      label: "Order",
+      options: {
+        Descending: "Descending",
+        Ascending: "Ascending",
+      },
+    },
+    sort: {
+      label: "Sort By",
+      options: {
+        "Latest Updates": "Latest Updates",
+        "Best Match": "Best Match",
+        Alphabet: "Alphabet",
+        Popularity: "Popularity",
+        Subscribers: "Subscribers",
+        "Recently Added": "Recently Added",
+      },
+    },
+  },
   latestManga,
   searchManga,
   fetchMangaInfo,

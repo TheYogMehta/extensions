@@ -90,13 +90,14 @@ function isValidPaheUuid(str) {
 async function resolvePaheUuid(id) {
   if (!id) return null;
   const cleanId = String(id).trim();
-  if (isValidPaheUuid(cleanId)) return cleanId.toLowerCase();
 
   const db = getExtensionDatabase();
   if (db) {
     try {
       const row = await db
-        .prepare("SELECT uuid FROM pahe WHERE id = ? OR malid = ? LIMIT 1")
+        .prepare(
+          "SELECT uuid FROM pahe WHERE LOWER(id) = LOWER(?) OR malid = ? LIMIT 1",
+        )
         .get(cleanId, cleanId);
       if (row?.uuid && isValidPaheUuid(row.uuid)) {
         return row.uuid.trim().toLowerCase();
@@ -107,13 +108,17 @@ async function resolvePaheUuid(id) {
   if (global.mappingDb) {
     try {
       const row = global.mappingDb
-        .prepare("SELECT uuid FROM pahe WHERE id = ? OR malid = ? LIMIT 1")
+        .prepare(
+          "SELECT uuid FROM pahe WHERE LOWER(id) = LOWER(?) OR malid = ? LIMIT 1",
+        )
         .get(cleanId, cleanId);
       if (row?.uuid && isValidPaheUuid(row.uuid)) {
         return row.uuid.trim().toLowerCase();
       }
     } catch (_) {}
   }
+
+  if (isValidPaheUuid(cleanId)) return cleanId.toLowerCase();
 
   return cleanId;
 }
@@ -326,10 +331,14 @@ async function syncPaheDirectory(
       await setSavedSetting("pahe_one_piece_uuid", currentOpUuid);
     }
 
-    // 7. Trigger mapping updates check so StrawVerse downloads latest delta release
-    if (typeof global.checkForMappingUpdates === "function") {
+    // 7. Trigger mapping updates check so StrawVerse downloads latest pahe mappings
+    if (typeof global.syncExtensionMapping === "function") {
       try {
-        await global.checkForMappingUpdates(true);
+        await global.syncExtensionMapping("pahe");
+      } catch (_) {}
+    } else if (typeof global.checkForMappingUpdates === "function") {
+      try {
+        await global.checkForMappingUpdates(false);
       } catch (_) {}
     }
 
@@ -993,6 +1002,16 @@ async function AnimeInfo(id) {
         if (syncResult?.resolvedNewUuid) {
           resolvedNewUuid = syncResult.resolvedNewUuid;
           resolvedVersion = syncResult.version;
+        } else {
+          const reResolved = await resolvePaheUuid(cleanId);
+          if (
+            isValidPaheUuid(reResolved) &&
+            reResolved !== String(targetUuid).toLowerCase()
+          ) {
+            resolvedNewUuid = reResolved;
+          }
+        }
+        if (resolvedNewUuid) {
           console.log(
             `[AnimePahe] Server auto-healed UUID ${targetUuid} -> ${resolvedNewUuid}`,
           );
@@ -1081,7 +1100,7 @@ async function getFirstEpisodeNumber(id, lastPage) {
 // Fetching Episodes Pages
 async function fetchEpisode(id, page = 1) {
   try {
-    const targetUuid = await resolvePaheUuid(id);
+    let targetUuid = await resolvePaheUuid(id);
     if (!isValidPaheUuid(targetUuid)) {
       return {
         episodes: [],
@@ -1091,16 +1110,46 @@ async function fetchEpisode(id, page = 1) {
       };
     }
     let episodes = [];
-    const resp = await safeGet(
-      `${baseUrl}/api?m=release&id=${targetUuid}&sort=episode_desc&page=${page}`,
-      {
-        headers: {
-          Referer: baseUrl,
+    let resp;
+    try {
+      resp = await safeGet(
+        `${baseUrl}/api?m=release&id=${targetUuid}&sort=episode_desc&page=${page}`,
+        {
+          headers: {
+            Referer: baseUrl,
+          },
         },
-      },
-      5,
-      { expectJson: true },
-    );
+        5,
+        { expectJson: true },
+      );
+    } catch (epErr) {
+      const is404 =
+        epErr?.status === 404 ||
+        epErr?.response?.status === 404 ||
+        epErr?.message?.includes("404");
+      if (!is404) throw epErr;
+
+      console.warn(
+        `[AnimePahe] fetchEpisode 404 for UUID ${targetUuid} (ID: ${id}). Auto-healing via directory...`,
+      );
+      const syncResult = await syncPaheDirectory(targetUuid);
+      const healedUuid =
+        syncResult?.resolvedNewUuid || (await resolvePaheUuid(id));
+      if (!isValidPaheUuid(healedUuid) || healedUuid === targetUuid) {
+        throw epErr;
+      }
+      targetUuid = healedUuid;
+      resp = await safeGet(
+        `${baseUrl}/api?m=release&id=${targetUuid}&sort=episode_desc&page=${page}`,
+        {
+          headers: {
+            Referer: baseUrl,
+          },
+        },
+        5,
+        { expectJson: true },
+      );
+    }
     const respData = resp?.data;
     if (
       !respData ||
@@ -1496,13 +1545,8 @@ async function checkCanary(canaryData) {
     const syncRes = await syncPaheDirectory(null, html, true);
     if (syncRes && !syncRes.skipped) {
       console.log(
-        `[AnimePahe] Catalog successfully uploaded to server (version: ${syncRes.version || "updated"}). Downloading updated mapping from server...`,
+        `[AnimePahe] Catalog successfully uploaded to server (version: ${syncRes.version || "updated"}).`,
       );
-      if (typeof global.checkForMappingUpdates === "function") {
-        try {
-          await global.checkForMappingUpdates(true);
-        } catch (_) {}
-      }
     }
   }
 }
@@ -1580,7 +1624,7 @@ async function onInfoFetched({ id, info, api }) {
 
 module.exports = {
   name: "pahe",
-  version: "7.0.5",
+  version: "8.0.0",
   baseUrl,
   headerRules: [
     {

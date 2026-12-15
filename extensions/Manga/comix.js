@@ -170,39 +170,22 @@ async function requestComixApi(
   params = {},
   referer = `${baseUrl}/browse`,
 ) {
-  const qs = new URLSearchParams();
-  function appendParam(prefix, value) {
-    if (value === null || value === undefined) return;
-    if (Array.isArray(value)) {
-      for (const item of value) qs.append(`${prefix}[]`, item);
-    } else if (typeof value === "object") {
-      for (const k of Object.keys(value))
-        appendParam(`${prefix}[${k}]`, value[k]);
-    } else {
-      qs.append(prefix, typeof value === "string" ? value.trim() : value);
-    }
-  }
-  for (const k of Object.keys(params)) {
-    if (k === "_") continue;
-    appendParam(k, params[k]);
-  }
-  const queryStr = qs.toString();
-
-  if (typeof global.comixApiRequest === "function") {
-    return await global.comixApiRequest(apiPath, queryStr);
-  }
-
-  const client = global.axios || axios;
-  let core = await getComixCore();
-
   const cleanParams = {};
   for (const k of Object.keys(params)) {
+    if (k === "_") continue;
     if (typeof params[k] === "string") {
       cleanParams[k] = params[k].trim();
     } else {
       cleanParams[k] = params[k];
     }
   }
+
+  if (typeof global.comixApiRequest === "function") {
+    return await global.comixApiRequest(apiPath, cleanParams);
+  }
+
+  const client = global.axios || axios;
+  let core = await getComixCore();
 
   const makeReq = async () => {
     const token = core.ql(apiPath, cleanParams);
@@ -463,8 +446,7 @@ async function fetchMangaInfo(mangaId) {
         `https://api.mangadex.org/manga/${realId}?includes[]=cover_art&includes[]=author`,
         {
           headers: {
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "User-Agent": "StrawVerse/12.2.0",
           },
         },
       );
@@ -586,8 +568,7 @@ async function fetchChapters(mangaId, page = 1) {
         `https://api.mangadex.org/manga/${realId}/feed?translatedLanguage[]=en&order[chapter]=desc&limit=500`,
         {
           headers: {
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "User-Agent": "StrawVerse/12.2.0",
           },
         },
       );
@@ -659,8 +640,7 @@ async function fetchChapters(mangaId, page = 1) {
         `https://api.mangadex.org/manga/${mdId}/feed?translatedLanguage[]=en&order[chapter]=desc&limit=500`,
         {
           headers: {
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "User-Agent": "StrawVerse/12.2.0",
           },
         },
       );
@@ -690,8 +670,7 @@ async function fetchChapterPages(chapterId) {
         `https://api.mangadex.org/at-home/server/${realChId}`,
         {
           headers: {
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "User-Agent": "StrawVerse/12.2.0",
           },
         },
       );
@@ -723,8 +702,7 @@ async function fetchChapterPages(chapterId) {
 
 module.exports = {
   name: "comix",
-  version: "4.1.0",
-  MinAppVersion: "12.3.0",
+  version: "5.0.0",
   baseUrl,
   headerRules: [
     {
@@ -738,4 +716,69 @@ module.exports = {
   fetchMangaInfo,
   fetchChapters,
   fetchChapterPages,
+  filters: {
+    genre: {
+      label: "Genre",
+      options: {
+        All: "",
+        Action: "6",
+        Adventure: "7",
+        Comedy: "9",
+        Crime: "10",
+        Drama: "11",
+        Ecchi: "87265",
+        Fantasy: "12",
+        Harem: "40",
+        Historical: "14",
+        Horror: "15",
+        Isekai: "16",
+        "Magical Girls": "17",
+        Mecha: "18",
+        Medical: "19",
+        Mystery: "20",
+        Philosophical: "21",
+        Psychological: "22",
+        Romance: "23",
+        "Sci-Fi": "24",
+        "Slice of Life": "25",
+        Sports: "26",
+        Superhero: "27",
+        Thriller: "28",
+        Tragedy: "29",
+        Wuxia: "30",
+      },
+    },
+    status: {
+      label: "Status",
+      options: {
+        All: "",
+        Releasing: "releasing",
+        Finished: "finished",
+        "On Hiatus": "on_hiatus",
+        Discontinued: "discontinued",
+        "Not Yet Released": "not_yet_released",
+      },
+    },
+    type: {
+      label: "Type",
+      options: {
+        All: "",
+        Manga: "manga",
+        Manhwa: "manhwa",
+        Manhua: "manhua",
+        Other: "other",
+      },
+    },
+    sort: {
+      label: "Sort",
+      options: {
+        "Latest Update": "chapter_updated_at:desc",
+        "Recently Added": "created_at:desc",
+        "Highest Rated": "score:desc",
+        "Most Viewed": "views_total:desc",
+        "Most Followed": "follows_total:desc",
+        "Title (A-Z)": "title:asc",
+      },
+    },
+  },
 };

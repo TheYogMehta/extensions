@@ -3,40 +3,40 @@
     {
       "name": "anikoto",
       "version": "7.1.0",
-      "MinAppVersion": "11.1.0",
+      "MinAppVersion": "13.0.0",
       "disabled": false
     },
     {
       "name": "pahe",
-      "version": "7.0.5",
-      "MinAppVersion": "11.1.0",
+      "version": "8.0.0",
+      "MinAppVersion": "13.0.0",
       "disabled": false
     }
   ],
   "Manga": [
     {
       "name": "weebcentral",
-      "version": "4.1.0",
-      "MinAppVersion": "11.1.0",
+      "version": "5.0.0",
+      "MinAppVersion": "13.0.0",
       "disabled": false
     },
 
     {
       "name": "asurascans",
-      "version": "3.0.0",
-      "MinAppVersion": "11.1.0",
+      "version": "4.0.0",
+      "MinAppVersion": "13.0.0",
       "disabled": false
     },
     {
       "name": "comix",
-      "version": "4.1.0",
-      "MinAppVersion": "12.3.0",
+      "version": "5.0.0",
+      "MinAppVersion": "13.0.0",
       "disabled": false
     },
     {
       "name": "mangafire",
-      "version": "3.1.0",
-      "MinAppVersion": "11.1.0",
+      "version": "4.0.0",
+      "MinAppVersion": "13.0.0",
       "disabled": false
     }
   ]

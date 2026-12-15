@@ -15,7 +15,62 @@ const cheerio = require("cheerio");
 
 const baseUrl = "https://asurascans.com";
 
-async function latestManga(page = 1) {
+async function fetchAsuraSeriesApi(page = 1, filters = {}, query = "") {
+  const limit = 20;
+  const currentPage = Math.max(1, parseInt(page, 10) || 1);
+  const offset = (currentPage - 1) * limit;
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
+
+  if (query && String(query).trim()) {
+    params.set("q", String(query).trim());
+  }
+  if (filters?.genre) params.set("genres", filters.genre);
+  if (filters?.status) params.set("status", filters.status);
+  if (filters?.type) params.set("type", filters.type);
+  if (filters?.min_chapters) params.set("min_chapters", filters.min_chapters);
+
+  if (filters?.sort && typeof filters.sort === "string") {
+    const [sortKey, orderDir] = filters.sort.split(":");
+    if (sortKey) params.set("sort", sortKey);
+    if (orderDir) params.set("order", orderDir);
+  } else {
+    params.set("sort", "latest");
+    params.set("order", "desc");
+  }
+
+  const { data } = await global.axios.get(
+    `${baseUrl}/api/series?${params.toString()}`,
+  );
+  const rows = Array.isArray(data?.data) ? data.data : [];
+  const results = rows
+    .filter((item) => item?.slug && item?.title)
+    .map((item) => ({
+      id: String(item.slug),
+      title: item.title,
+      image: item.cover || item.cover_url || null,
+    }));
+
+  const total = data?.meta?.total || results.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const hasNextPage =
+    typeof data?.meta?.has_more === "boolean"
+      ? data.meta.has_more
+      : currentPage < totalPages;
+
+  return {
+    current_page: currentPage,
+    totalPages,
+    hasNextPage,
+    results,
+  };
+}
+
+async function latestManga(page = 1, filters = {}) {
+  try {
+    return await fetchAsuraSeriesApi(page, filters, "");
+  } catch (_) {}
   try {
     const { data } = await global.axios.get(`${baseUrl}/browse?page=${page}`);
     const $ = cheerio.load(data);
@@ -92,9 +147,12 @@ async function latestManga(page = 1) {
   }
 }
 
-async function searchManga(query, page = 1) {
+async function searchManga(query, page = 1, filters = {}) {
   try {
-    if (!query) return latestManga(page);
+    if (!query) return latestManga(page, filters);
+    try {
+      return await fetchAsuraSeriesApi(page, filters, query);
+    } catch (_) {}
 
     const { data } = await global.axios.get(
       `${baseUrl}/browse?q=${encodeURIComponent(query)}&page=${page}`,
@@ -308,7 +366,7 @@ async function fetchChapterPages(chapterId) {
 
 module.exports = {
   name: "asurascans",
-  version: "3.0.0",
+  version: "4.0.0",
   baseUrl,
   headerRules: [
     {
@@ -322,4 +380,91 @@ module.exports = {
   fetchMangaInfo,
   fetchChapters,
   fetchChapterPages,
+  filters: {
+    genre: {
+      label: "Genre",
+      options: {
+        All: "",
+        Action: "action",
+        Adventure: "adventure",
+        Comedy: "comedy",
+        "Crazy MC": "crazy-mc",
+        "Dark Fantasy": "dark-fantasy",
+        Demon: "demon",
+        Drama: "drama",
+        Dungeons: "dungeons",
+        Fantasy: "fantasy",
+        Game: "game",
+        "Genius MC": "genius-mc",
+        Isekai: "isekai",
+        Magic: "magic",
+        "Martial Arts": "martial-arts",
+        Murim: "murim",
+        Mystery: "mystery",
+        Necromancer: "necromancer",
+        Overpowered: "overpowered",
+        Psychological: "psychological",
+        Regression: "regression",
+        Reincarnation: "reincarnation",
+        Revenge: "revenge",
+        Romance: "romance",
+        "School Life": "school-life",
+        "Sci-fi": "sci-fi",
+        Shoujo: "shoujo",
+        Shounen: "shounen",
+        "Slice of Life": "slice-of-life",
+        Supernatural: "supernatural",
+        System: "system",
+        Tower: "tower",
+        Tragedy: "tragedy",
+        Transmigration: "transmigration",
+        Villain: "villain",
+        Violence: "violence",
+        Wuxia: "wuxia",
+      },
+    },
+    status: {
+      label: "Status",
+      options: {
+        All: "",
+        Ongoing: "ongoing",
+        Hiatus: "hiatus",
+        Completed: "completed",
+        Dropped: "dropped",
+        "Season End": "season_end",
+      },
+    },
+    type: {
+      label: "Type",
+      options: {
+        All: "",
+        Manhwa: "manhwa",
+        Manga: "manga",
+        Manhua: "manhua",
+      },
+    },
+    min_chapters: {
+      label: "Min Chapters",
+      options: {
+        All: "",
+        "10+": "10",
+        "25+": "25",
+        "50+": "50",
+        "100+": "100",
+        "200+": "200",
+      },
+    },
+    sort: {
+      label: "Sort",
+      options: {
+        "Latest Update": "latest:desc",
+        "Oldest Update": "latest:asc",
+        Rating: "rating:desc",
+        Popular: "popularity:desc",
+        Bookmarks: "bookmarks:desc",
+        "Title (A-Z)": "title:asc",
+        "Title (Z-A)": "title:desc",
+      },
+    },
+  },
 };
