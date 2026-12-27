@@ -11,6 +11,12 @@
       "version": "8.0.0",
       "MinAppVersion": "13.0.0",
       "disabled": false
+    },
+    {
+      "name": "miruro",
+      "version": "1.0.0",
+      "MinAppVersion": "14.0.0",
+      "disabled": false
     }
   ],
   "Manga": [
