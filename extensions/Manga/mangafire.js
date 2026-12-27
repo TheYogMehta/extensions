@@ -23,6 +23,7 @@ async function latestManga(page = 1, filters = {}) {
       limit: String(limit),
       offset: String(offset),
       "includes[]": "cover_art",
+      hasAvailableChapters: "true",
     });
     applyMangaFilters(params, filters, true);
     const { data } = await global.axios.get(
@@ -54,6 +55,7 @@ async function searchManga(query, page = 1, filters = {}) {
       limit: String(limit),
       offset: String(offset),
       "includes[]": "cover_art",
+      hasAvailableChapters: "true",
     });
     applyMangaFilters(params, filters, false);
     const { data } = await global.axios.get(
@@ -167,32 +169,43 @@ async function fetchMangaInfo(mangaId) {
   }
 }
 
-async function fetchChapters(mangaId) {
+async function fetchChapters(mangaId, page = 1) {
   try {
     const realId = mangaId.replace("mf-", "");
+    const limit = 500;
+    const offset = (Math.max(1, parseInt(page, 10) || 1) - 1) * limit;
     const contentRatings =
       "&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=pornographic";
     let res = await global.axios.get(
-      `https://api.mangadex.org/manga/${realId}/feed?translatedLanguage[]=en${contentRatings}&order[chapter]=desc&limit=500`,
+      `https://api.mangadex.org/manga/${realId}/feed?translatedLanguage[]=en${contentRatings}&order[chapter]=desc&limit=${limit}&offset=${offset}`,
       { headers: MANGADEX_HEADERS },
     );
     let data = res.data;
-    if (!data?.data || data.data.length === 0) {
+    let readable = (data?.data || []).filter(
+      (ch) => (ch.attributes?.pages ?? 0) > 0,
+    );
+    if (readable.length === 0) {
       res = await global.axios.get(
-        `https://api.mangadex.org/manga/${realId}/feed?${contentRatings.slice(1)}&order[chapter]=desc&limit=500`,
+        `https://api.mangadex.org/manga/${realId}/feed?${contentRatings.slice(1)}&order[chapter]=desc&limit=${limit}&offset=${offset}`,
         { headers: MANGADEX_HEADERS },
       );
       data = res.data;
+      readable = (data?.data || []).filter(
+        (ch) => (ch.attributes?.pages ?? 0) > 0,
+      );
     }
-    const chapters = (data?.data || []).map((ch) => ({
+    const chapters = readable.map((ch) => ({
       id: `mfch-${ch.id}`,
       number: parseFloat(ch.attributes?.chapter) || 0,
       title: ch.attributes?.title || `Chapter ${ch.attributes?.chapter || ""}`,
     }));
 
+    const total = data?.total ?? chapters.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
     return {
-      TotalPages: 1,
-      total: chapters.length,
+      TotalPages: totalPages,
+      total,
       Chapters: chapters,
     };
   } catch (err) {
@@ -222,7 +235,7 @@ async function fetchChapterPages(chapterId) {
 
 module.exports = {
   name: "mangafire",
-  version: "4.0.0",
+  version: "4.0.1",
   baseUrl: "https://mangafire.to",
   headerRules: [
     {
@@ -230,7 +243,7 @@ module.exports = {
       headers: { Referer: "https://mangafire.to/" },
     },
     {
-      match: ["api.mangadex.org"],
+      match: ["mangadex.org", "mangadex.network"],
       headers: { "User-Agent": "StrawVerse/12.2.0" },
       strip: ["Referer", "referer", "Origin", "origin"],
     },
