@@ -75,7 +75,7 @@ function isValidPaheUuid(str) {
 let lastDiscoverRotationSync = 0;
 
 function checkAndSyncRotatedDiscoverEntries(entries = []) {
-  const mdb = global.mappingDb || getExtensionDatabase();
+  const mdb = getExtensionDatabase();
   if (!mdb || !Array.isArray(entries) || entries.length === 0) return;
   let rotatedOldUuid = null;
   let needsSync = false;
@@ -161,19 +161,6 @@ async function resolvePaheUuid(id) {
     } catch (_) {}
   }
 
-  if (global.mappingDb) {
-    try {
-      const row = global.mappingDb
-        .prepare(
-          "SELECT uuid FROM pahe WHERE LOWER(id) = LOWER(?) OR malid = ? LIMIT 1",
-        )
-        .get(cleanId, cleanId);
-      if (row?.uuid && isValidPaheUuid(row.uuid)) {
-        return row.uuid.trim().toLowerCase();
-      }
-    } catch (_) {}
-  }
-
   if (isValidPaheUuid(cleanId)) return cleanId.toLowerCase();
 
   return cleanId;
@@ -188,15 +175,6 @@ async function resolvePaheId(uuid) {
   if (db) {
     try {
       const row = await db
-        .prepare("SELECT id FROM pahe WHERE uuid = ? LIMIT 1")
-        .get(cleanUuid.toLowerCase());
-      if (row?.id) return String(row.id).trim();
-    } catch (_) {}
-  }
-
-  if (global.mappingDb) {
-    try {
-      const row = global.mappingDb
         .prepare("SELECT id FROM pahe WHERE uuid = ? LIMIT 1")
         .get(cleanUuid.toLowerCase());
       if (row?.id) return String(row.id).trim();
@@ -378,8 +356,7 @@ async function syncPaheDirectory(
         const candidateTitles = [];
         let brokenId = null;
         let brokenMalId = null;
-        const db = getExtensionDatabase();
-        const mdb = global.mappingDb || db;
+        const mdb = getExtensionDatabase();
         if (mdb) {
           try {
             const pRow = await mdb
@@ -1411,6 +1388,27 @@ function extractQualityNumber(qualityString) {
 }
 
 // helpers for extracting video links
+function unpackKwikPacker(packedBlock) {
+  const argsMatch = String(packedBlock || "").match(
+    /\}\(\s*(['"])((?:\\.|(?!\1).)*)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(['"])((?:\\.|(?!\5).)*)\5\.split\(['"]\|['"]\)/,
+  );
+  if (!argsMatch) {
+    throw new Error("Unsupported packer format");
+  }
+  const p = argsMatch[2].replace(/\\(['"])/g, "$1");
+  const a = parseInt(argsMatch[3], 10);
+  let c = parseInt(argsMatch[4], 10);
+  const k = argsMatch[6].replace(/\\(['"])/g, "$1").split("|");
+  const e = (n) =>
+    (n < a ? "" : e(Math.floor(n / a))) +
+    (n % a > 35 ? String.fromCharCode((n % a) + 29) : (n % a).toString(36));
+  const dict = {};
+  while (c--) {
+    dict[e(c)] = k[c] || e(c);
+  }
+  return p.replace(/\b\w+\b/g, (word) => dict[word] ?? word);
+}
+
 async function extract(videoUrl, retries = 3, delay = 1000) {
   let sources = [];
   for (let attempt = 1; attempt <= retries; attempt++) {
@@ -1424,7 +1422,8 @@ async function extract(videoUrl, retries = 3, delay = 1000) {
       if (!match) {
         throw new Error("Failed to find video source packer block");
       }
-      const source = eval(match[2].replace("eval", "")).match(/https.*?m3u8/);
+      const unpacked = unpackKwikPacker(match[2]);
+      const source = unpacked.match(/https.*?m3u8/);
       sources.push({
         url: source[0],
         isM3U8: source[0].includes(".m3u8"),
@@ -1646,7 +1645,7 @@ async function onInfoFetched({ id, info, api }) {
 
 module.exports = {
   name: "pahe",
-  version: "8.0.0",
+  version: "8.0.1",
   baseUrl,
   headerRules: [
     {

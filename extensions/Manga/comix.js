@@ -88,7 +88,7 @@ async function getComixCore() {
   if (importMatch) {
     const [full, nName, rName, tName] = importMatch;
     const helperCode = `
-var Gq=Object.create,Hq=Object.defineProperty,Iq=Object.getOwnPropertyDescriptor,Jq=Object.getOwnPropertyNames,Kq=Object.getPrototypeOf,Lq=Object.prototype.hasOwnProperty;
+var Gq=Object.create,Hq=Object.defineProperty,Iq=Object.getOwnPropertyDescriptor,Jq=Object.getOwnPropertyNames,Kq=Object.getPrototypeOf,Lq=Object.hasOwn;
 var ${tName}=(a,b)=>()=>(b||(a((b={"exports":{}}).exports,b),a=null),b.exports);
 var ${nName}=(a,b)=>{let c={};for(var d in a)Hq(c,d,{"get":a[d],"enumerable":!0});return b||Hq(c,Symbol.toStringTag,{"value":"Module"}),c};
 var ${rName}=(a,b,c)=>(c=null!=a?Gq(Kq(a)):{},((a,b,c,d)=>{if(b&&"object"==typeof b||"function"==typeof b)for(var h,e=Jq(b),f=0,g=e.length;f<g;f++)h=e[f],Lq.call(a,h)||h===c||Hq(a,h,{"get":(a=>b[a]).bind(null,h),"enumerable":!(d=Iq(b,h))||d.enumerable});return a})(!b&&a&&a.__esModule?c:Hq(c,"default",{"value":a,"enumerable":!0}),a));
