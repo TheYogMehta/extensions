@@ -1,5 +1,5 @@
 /**
- * StrawVerse Extension - MangaFire Scraper
+ * StrawVerse Extension - MangaDex Scraper
  * Copyright (C) 2026 TheYogMehta
  *
  * This program is free software: you can redistribute it and/or modify
@@ -122,7 +122,7 @@ function mapMangaResults(data) {
       : null;
 
     return {
-      id: `mf-${m.id}`,
+      id: `md-${m.id}`,
       title: title,
       image: image || null,
     };
@@ -131,7 +131,7 @@ function mapMangaResults(data) {
 
 async function fetchMangaInfo(mangaId) {
   try {
-    const realId = mangaId.replace("mf-", "");
+    const realId = mangaId.replace(/^md-/, "");
     const { data } = await global.axios.get(
       `https://api.mangadex.org/manga/${realId}?includes[]=cover_art&includes[]=author`,
       { headers: MANGADEX_HEADERS },
@@ -171,7 +171,7 @@ async function fetchMangaInfo(mangaId) {
 
 async function fetchChapters(mangaId, page = 1) {
   try {
-    const realId = mangaId.replace("mf-", "");
+    const realId = mangaId.replace(/^md-/, "");
     const limit = 500;
     const offset = (Math.max(1, parseInt(page, 10) || 1) - 1) * limit;
     const contentRatings =
@@ -195,7 +195,7 @@ async function fetchChapters(mangaId, page = 1) {
       );
     }
     const chapters = readable.map((ch) => ({
-      id: `mfch-${ch.id}`,
+      id: `mdch-${ch.id}`,
       number: parseFloat(ch.attributes?.chapter) || 0,
       title: ch.attributes?.title || `Chapter ${ch.attributes?.chapter || ""}`,
     }));
@@ -215,7 +215,7 @@ async function fetchChapters(mangaId, page = 1) {
 
 async function fetchChapterPages(chapterId) {
   try {
-    const realChId = chapterId.replace("mfch-", "");
+    const realChId = chapterId.replace(/^mdch-/, "");
     const { data } = await global.axios.get(
       `https://api.mangadex.org/at-home/server/${realChId}`,
       { headers: MANGADEX_HEADERS },
@@ -234,21 +234,17 @@ async function fetchChapterPages(chapterId) {
 }
 
 module.exports = {
-  name: "mangafire",
-  version: "4.0.1",
-  baseUrl: "https://mangafire.to",
+  name: "mangadex",
+  version: "1.0.0",
+  baseUrl: "https://mangadex.org",
   headerRules: [
-    {
-      match: ["mangafire"],
-      headers: { Referer: "https://mangafire.to/" },
-    },
     {
       match: ["mangadex.org", "mangadex.network"],
       headers: { "User-Agent": "StrawVerse/12.2.0" },
       strip: ["Referer", "referer", "Origin", "origin"],
     },
   ],
-  bypassDomains: ["mangafire"],
+  bypassDomains: [],
   latestManga,
   searchManga,
   fetchMangaInfo,

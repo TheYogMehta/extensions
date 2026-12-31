@@ -40,8 +40,8 @@
       "disabled": false
     },
     {
-      "name": "mangafire",
-      "version": "4.0.1",
+      "name": "mangadex",
+      "version": "1.0.0",
       "MinAppVersion": "13.0.0",
       "disabled": false
     }
